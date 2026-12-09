@@ -2,6 +2,11 @@
 # Scheduled at 19:00 UTC, not 02:00: GitHub starts scheduled jobs hours late (02:00 ran at 08:28 and 08:51 on
 # 12 and 13 Oct 2026), so an early-evening start still lands before Awin's fetch.
 # A failed build emails the repository owner; the previous good file stays in place.
+#
+# Three attempts, each on a fresh runner (9 Dec 2026): since 1 Dec 2026 the storefront's bot protection sometimes
+# refuses a GitHub runner (HTTP 403 on every feed, or on the last few), while the same requests from elsewhere get 200.
+# A new runner usually comes from another address. Only the last attempt may fail the workflow, so a run that recovers
+# shows as passed. Each attempt checks out main as it stands, so it keeps the files the earlier attempt replaced.
 name: Build feeds
 
 on:
@@ -12,13 +17,69 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-feeds
+  cancel-in-progress: false
+
 jobs:
-  build:
+  attempt-1:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      ok: ${{ steps.build.outcome == 'success' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - name: Build the feed files
+        id: build
+        continue-on-error: true
+        run: python3 build.py
+      - name: Commit any changes
+        run: |
+          git config user.name "Told feed builder"
+          git config user.email "actions@github.com"
+          git add -A
+          git commit -m "Feeds rebuilt $(date -u +%Y-%m-%dT%H:%MZ)" || echo "Nothing changed"
+          git push
+
+  attempt-2:
+    needs: attempt-1
+    if: needs.attempt-1.outputs.ok != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      ok: ${{ steps.build.outcome == 'success' }}
+    steps:
+      - name: Wait ten minutes
+        run: sleep 600
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Build the feed files (second attempt, fresh runner)
+        id: build
+        continue-on-error: true
+        run: python3 build.py
+      - name: Commit any changes
+        run: |
+          git config user.name "Told feed builder"
+          git config user.email "actions@github.com"
+          git add -A
+          git commit -m "Feeds rebuilt $(date -u +%Y-%m-%dT%H:%MZ) (attempt 2)" || echo "Nothing changed"
+          git push
+
+  attempt-3:
+    needs: attempt-2
+    if: needs.attempt-2.outputs.ok != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Wait thirty minutes
+        run: sleep 1800
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Build the feed files (last attempt, fresh runner)
         run: python3 build.py
       - name: Commit any changes
         if: always()
@@ -26,5 +87,5 @@ jobs:
           git config user.name "Told feed builder"
           git config user.email "actions@github.com"
           git add -A
-          git commit -m "Feeds rebuilt $(date -u +%Y-%m-%dT%H:%MZ)" || echo "Nothing changed"
+          git commit -m "Feeds rebuilt $(date -u +%Y-%m-%dT%H:%MZ) (attempt 3)" || echo "Nothing changed"
           git push

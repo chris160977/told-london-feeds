@@ -7,7 +7,7 @@ fetches each one, refuses it unless it is complete (right header, at least 25 ro
 replaces the file here. GitHub Pages serves the folder, so partners always read a complete, current file.
 Runs daily from .github/workflows/build.yml. Nothing here is private: it is the same data the public shop shows.
 """
-import csv, io, os, subprocess, sys, time, datetime
+import csv, io, os, re, subprocess, sys, time, datetime
 
 FEEDS = {
     'told-feed-awin-gbp-eng.csv': 'https://toldlondon.com/collections/all?view=told-feed-awin&country=GB',
@@ -67,16 +67,22 @@ UA = 'Mozilla/5.0 (Told London feed builder)'
 MIN_ROWS = 25
 
 
-def fetch(url):
+def fetch(url, retries=3):
     # A unique parameter on every request, so the storefront cannot serve a page cached before a price change (the
     # Black Friday switches rebuild seconds after the prices move). The theme templates ignore it.
     url = url + '&cb=%d' % time.time_ns()
-    for attempt in range(4):
+    for attempt in range(retries + 1):
         r = subprocess.run(['curl', '-s', '-L', '--max-time', '60', '-A', UA, '-w', '\n%{http_code}', url],
                            capture_output=True, text=True)
         body, _, code = r.stdout.rpartition('\n')
         code = int(code or 0)
-        if code in (429, 502, 503, 504) and attempt < 3:
+        # 403: since 1 Dec 2026 the storefront's bot protection sometimes refuses GitHub's runners, for a whole run or
+        # part-way through one (an HTML "denied" page, while the same request from elsewhere gets 200). Wait and
+        # retry; if it persists, the workflow tries again on a fresh runner (see build.yml).
+        if code in (403, 429, 502, 503, 504) and attempt < retries:
+            if code == 403:
+                m = re.search(r'<title>(.*?)</title>', body, re.S | re.I)
+                print('  %s: HTTP 403 (%s), retrying' % (url.split('?')[0], (m.group(1).strip() if m else '?')[:80]))
             time.sleep(20 * (attempt + 1))
             continue
         return code, body
@@ -85,8 +91,11 @@ def fetch(url):
 
 def main():
     failed = []
+    refused = 0   # feeds still refused (403) after their retries: once two are, this runner is blocked, so stop waiting
     for name, url in list(FEEDS.items()) + list(GOOGLE_FEEDS.items()):
-        code, body = fetch(url)
+        code, body = fetch(url, retries=0 if refused >= 2 else 3)
+        if code == 403:
+            refused += 1
         problem = None
         if code != 200 or not body.strip() or body.startswith('ERROR'):
             problem = 'HTTP %s: %r' % (code, body[:80])
